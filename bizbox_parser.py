@@ -243,3 +243,63 @@ def parse_title(form_name, title, regdate, drafter="", staff_names=()):
                 ent["note"] = "시간 미상"
             out.append(ent)
     return out
+
+
+# ---------------------------------------------------------------- 유연근무 신청 / 해제
+_KDATE = re.compile(r"(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일")
+_WD = {"월": 0, "화": 1, "수": 2, "목": 3, "금": 4, "토": 5, "일": 6}
+
+
+def _any_dates(s):
+    out = []
+    for y, m, d in _KDATE.findall(s):
+        try:
+            out.append(date(int(y), int(m), int(d)))
+        except ValueError:
+            pass
+    return out or _dates(s)
+
+
+def parse_flex(text):
+    """유연근무 신청서 → {'type':'apply', name, sdate, edate, days:{0:['08:00','17:00'] | None(휴일)}}
+       유연근무 해제 신청서 → {'type':'cancel', name, sdate, edate}
+       (생년월일·사유 등은 읽지 않음)"""
+    if not text:
+        return None
+    L = _lines(text)
+    head = " ".join(L[:6])
+    name = _after_label(L, re.compile(r"^성\s*명\s*:?$"), max_lines=2)
+    if not name:
+        return None
+    nm = name[0].split()[0].rstrip(":")
+    if "해제" in head:
+        when = _after_label(L, re.compile(r"^해제\s*일"), max_lines=3)
+        ds = _any_dates(" ".join(when))
+        if not ds:
+            return None
+        return {"type": "cancel", "name": nm, "sdate": ds[0], "edate": max(ds[-1], ds[0])}
+    # 신청 기간
+    ds = []
+    for i, l in enumerate(L):
+        if re.match(r"^신청\s*기간", l):
+            for x in L[i + 1:i + 8]:
+                ds = _any_dates(x)
+                if len(ds) >= 1:
+                    break
+            break
+    if not ds:
+        return None
+    days = {}
+    for i, l in enumerate(L):
+        m = re.match(r"^([월화수목금토일])요일$", l)
+        if not m:
+            continue
+        nxt = next((x for x in L[i + 1:i + 3] if x), "")
+        ts = _times(nxt)
+        if "휴" in nxt and not ts:
+            days[_WD[m.group(1)]] = None
+        elif len(ts) >= 2:
+            days[_WD[m.group(1)]] = [ts[0], ts[-1]]
+    if not days:
+        return None
+    return {"type": "apply", "name": nm, "sdate": ds[0], "edate": max(ds[-1], ds[0]), "days": days}

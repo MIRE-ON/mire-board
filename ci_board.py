@@ -24,7 +24,7 @@ from playwright.sync_api import sync_playwright
 
 import subprocess
 
-from bizbox_parser import parse_document, parse_title, today_window
+from bizbox_parser import parse_document, parse_flex, parse_title, today_window
 
 KST = ZoneInfo("Asia/Seoul")
 BASE = os.environ.get("BIZBOX_URL", "http://gwa.mire.re.kr").rstrip("/")
@@ -251,11 +251,63 @@ def collect(page, cache, staff_names, today):
     return out
 
 
+FLEX_LOOKBACK_DAYS = 200
+
+
+def collect_flex(page, cache, today):
+    """유연근무 신청/해제 → 오늘 근무시간이 평소(09~18)와 다른 사람 {이름: {start,end} 또는 {off:true}}"""
+    frm = (today - timedelta(days=FLEX_LOOKBACK_DAYS)).isoformat()
+    res = page.evaluate(JS_LIST, [frm, today.isoformat(), "유연"])
+    if not isinstance(res, dict) or res.get("error"):
+        raise SessionLost()
+    ids = [str(x["C_DIKEYCODE"]) for x in res.get("list", []) if "유연근무" in x.get("FROMNAME", "")]
+    flex = cache.setdefault("flex", {})
+    ffails = cache.setdefault("flex_fails", {})
+    new_ids = [k for k in ids if k not in flex and ffails.get(k, 0) < 3]
+    if new_ids:
+        log(f"유연근무 문서 {len(new_ids)}건 확인")
+    for i in range(0, len(new_ids), PARALLEL):
+        for k, txt in page.evaluate(JS_DOCTEXT, [new_ids[i:i + PARALLEL], 25000]):
+            k = str(k)
+            r = parse_flex(txt) if txt else None
+            if r is None:
+                if not txt:
+                    ffails[k] = ffails.get(k, 0) + 1
+                else:
+                    flex[k] = None   # 읽었지만 형식이 달라 해석 못함 → 다시 열지 않음
+                continue
+            r["sdate"], r["edate"] = r["sdate"].isoformat(), r["edate"].isoformat()
+            if "days" in r:
+                r["days"] = {str(d): v for d, v in r["days"].items()}
+            flex[k] = r
+    cache["flex"] = {k: v for k, v in flex.items() if k in ids}
+    cache["flex_fails"] = {k: v for k, v in ffails.items() if k in ids}
+
+    # 사람별로 오늘에 걸친 문서 중 가장 나중 문서(문서번호 큰 것)를 따름
+    latest = {}
+    for k, r in cache["flex"].items():
+        if not r or not (r["sdate"] <= today.isoformat() <= r["edate"]):
+            continue
+        if r["name"] not in latest or int(k) > latest[r["name"]][0]:
+            latest[r["name"]] = (int(k), r)
+    out = {}
+    wd = str(today.weekday())
+    for nm, (_, r) in latest.items():
+        if r["type"] != "apply" or wd not in r["days"]:
+            continue
+        t = r["days"][wd]
+        if t is None:
+            out[nm] = {"off": True}
+        elif t != ["09:00", "18:00"]:
+            out[nm] = {"start": t[0], "end": t[1]}
+    return out
+
+
 # ---------------------------------------------------------------- 페이지 만들기
-def build_site(board_pw, today, depts, entries):
+def build_site(board_pw, today, depts, entries, flex=None):
     data = {"date": today.isoformat(),
             "generated_at": datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S"),
-            "depts": depts, "entries": entries}
+            "depts": depts, "entries": entries, "flex": flex or {}}
     iv, ct = encrypt(page_key(board_pw), json.dumps(data, ensure_ascii=False).encode("utf-8"))
     blob = {"salt": base64.b64encode(SALT).decode(), "iter": PBKDF2_ITER,
             "iv": base64.b64encode(iv).decode(), "ct": base64.b64encode(ct).decode()}
@@ -332,10 +384,18 @@ def main():
                 log("로그인이 끊겨 다시 로그인합니다")
                 login(page, uid, pw)
                 entries = collect(page, cache, staff_names, today)
+            try:
+                flex = collect_flex(page, cache, today)
+            except SessionLost:
+                login(page, uid, pw)
+                flex = collect_flex(page, cache, today)
+            except Exception as e:
+                log("유연근무 확인 중 오류: " + type(e).__name__)
+                flex = {}
             save_cache(board_pw, cache)
-            build_site(board_pw, today, depts, entries)
+            build_site(board_pw, today, depts, entries, flex)
             publish()
-            log(f"현황판 갱신 — 오늘 해당 {len(entries)}건")
+            log(f"현황판 갱신 — 오늘 해당 {len(entries)}건, 유연근무 {len(flex)}명")
             if not loop_until:
                 break
             now = datetime.now(KST)

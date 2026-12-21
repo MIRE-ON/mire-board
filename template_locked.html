@@ -39,7 +39,7 @@
   .person .nm{font-weight:500}
   .person .role{color:var(--faint);font-size:11.5px;margin-left:6px;font-weight:400;white-space:nowrap}
   .person.out .nm{color:var(--faint);text-decoration:line-through;text-decoration-color:#d0d4da}
-  .tag{font-size:12px;border-radius:6px;padding:2px 7px;white-space:nowrap}
+  .tag{font-size:12px;border-radius:6px;padding:2px 7px;white-space:nowrap;color:var(--misc);background:var(--misc-bg)}
   .tag.soon{background:transparent!important;border:1px dashed currentColor;opacity:.8}
   .tag.done{background:transparent!important;color:var(--faint)!important}
   .k-휴가,.k-조퇴,.k-외출,.k-지참{color:var(--leave);background:var(--leave-bg)}
@@ -115,11 +115,21 @@ function render(){
   // 사람별 오늘 일정
   const byName = {};
   if(fresh) for(const e of DATA.entries){ (byName[e.name] ||= []).push(e); }
+  const flexEntries = n => {
+    const f = fresh ? (DATA.flex||{})[n] : null;
+    if(!f) return [];
+    if(f.off) return [{name:n, kind:"휴무", start:"00:00", end:"24:00", note:"유연근무", flex:true}];
+    const out = [];
+    if(f.start > "09:00") out.push({name:n, kind:"출근 전", start:"00:00", end:f.start, note:f.start+" 출근", flex:true});
+    if(f.end < "18:00") out.push({name:n, kind:"퇴근", start:f.end, end:"24:00", note:"유연 "+f.start+"~"+f.end, flex:true});
+    return out;
+  };
+  const flexTag = n => { const f = fresh ? (DATA.flex||{})[n] : null; return (f && !f.off) ? "유연 "+f.start+"~"+f.end : ""; };
   const status = name => {
-    const es = (byName[name]||[]).slice().sort((a,b)=>a.start.localeCompare(b.start));
+    const es = (byName[name]||[]).concat(flexEntries(name)).sort((a,b)=>a.start.localeCompare(b.start));
     const out = es.filter(e=>stateOf(e,hm)==="out");
-    const soon = es.filter(e=>stateOf(e,hm)==="soon");
-    const done = es.filter(e=>stateOf(e,hm)==="done");
+    const soon = es.filter(e=>stateOf(e,hm)==="soon" && !e.flex);
+    const done = es.filter(e=>stateOf(e,hm)==="done" && !e.flex);
     return {out, soon, done};
   };
 
@@ -135,7 +145,7 @@ function render(){
     if(s.out.length) outList.push([n,s.out[0]]);
     else if(s.soon.length) soonList.push([n,s.soon[0]]);
   }
-  const pill = (n,e,st)=>`<span class="pill"><span class="n">${esc(n)}</span><span class="tag k-${esc(e.kind)} ${st==="soon"?"soon":""}">${esc(label(e,st))}</span></span>`;
+  const pill = (n,e,st)=>`<span class="pill"><span class="n">${esc(n)}</span><span class="tag k-${esc(e.kind).replace(/ /g,"")} ${st==="soon"?"soon":""}">${esc(label(e,st))}</span></span>`;
   document.getElementById("summary").innerHTML =
     `<h2>지금 자리에 없는 사람<b>${outList.length}명</b></h2>` +
     (outList.length ? `<div class="row">${outList.map(([n,e])=>pill(n,e,"out")).join("")}</div>`
@@ -147,9 +157,10 @@ function render(){
     const rows = g.members.map(m=>{
       const n=m.name, s=status(n);
       let tag="", cls="";
-      if(s.out.length){cls="out"; tag=`<span class="tag k-${esc(s.out[0].kind)}">${esc(label(s.out[0],"out"))}</span>`;}
-      else if(s.soon.length){tag=`<span class="tag soon k-${esc(s.soon[0].kind)}">${esc(label(s.soon[0],"soon"))}</span>`;}
+      if(s.out.length){cls="out"; tag=`<span class="tag k-${esc(s.out[0].kind).replace(/ /g,"")}">${esc(label(s.out[0],"out"))}</span>`;}
+      else if(s.soon.length){tag=`<span class="tag soon k-${esc(s.soon[0].kind).replace(/ /g,"")}">${esc(label(s.soon[0],"soon"))}</span>`;}
       else if(s.done.length){tag=`<span class="tag done">${esc(label(s.done[s.done.length-1],"done"))}</span>`;}
+      else if(flexTag(n)){tag=`<span class="tag done">${esc(flexTag(n))}</span>`;}
       else if(m.note){tag=`<span class="tag done">${esc(m.note)}</span>`;}
       const role = m.role ? `<span class="role">${esc(m.role)}</span>` : "";
       return `<div class="person ${cls}"><span><span class="nm">${esc(n)}</span>${role}</span>${tag}</div>`;
