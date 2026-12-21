@@ -1,9 +1,14 @@
 name: board
 on:
-  schedule:
-    - cron: "*/10 23 * * 0-4"   # weekdays 08:00-08:50 KST
-    - cron: "*/10 0-9 * * 1-5"  # weekdays 09:00-18:50 KST
+  # schedule:   # paused while testing
+  #   - cron: "*/10 23 * * 0-4"
+  #   - cron: "*/10 0-9 * * 1-5"
   workflow_dispatch:
+    inputs:
+      diag:
+        description: "diagnostics only"
+        type: boolean
+        default: false
 permissions:
   contents: read
   pages: write
@@ -39,6 +44,7 @@ jobs:
           BIZBOX_PW: ${{ secrets.BIZBOX_PW }}
           BOARD_PASSWORD: ${{ secrets.BOARD_PASSWORD }}
           ROSTER_JSON: ${{ secrets.ROSTER_JSON }}
+          DIAG_ONLY: ${{ inputs.diag && '1' || '' }}
       - uses: actions/cache/save@v4
         if: always() && hashFiles('cache/cache.bin') != ''
         with:
