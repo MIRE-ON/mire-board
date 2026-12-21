@@ -1,28 +1,29 @@
 name: board
 on:
   schedule:
-    - cron: "*/10 23 * * 0-4"   # weekdays 08:00-08:50 KST
-    - cron: "*/10 0-9 * * 1-5"  # weekdays 09:00-18:50 KST
+    # 시작 신호 (한국시간 07:47, 09:47, 11:47, 13:47, 15:47, 17:17). 한 번 시작되면 19시까지 10분마다 스스로 갱신
+    - cron: "47 22 * * 0-4"
+    - cron: "47 0,2,4,6 * * 1-5"
+    - cron: "17 8 * * 1-5"
   workflow_dispatch:
     inputs:
+      once:
+        description: "한 번만 갱신하고 끝내기"
+        type: boolean
+        default: false
       diag:
-        description: "diagnostics only"
+        description: "진단만 실행"
         type: boolean
         default: false
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 concurrency:
   group: board
   cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,21 +38,20 @@ jobs:
           path: cache
           key: board-cache-${{ github.run_id }}
           restore-keys: board-cache-
-      - name: Build board
+      - name: Build board (loop until 19:00 KST)
         run: python ci_board.py
         env:
           BIZBOX_ID: ${{ secrets.BIZBOX_ID }}
           BIZBOX_PW: ${{ secrets.BIZBOX_PW }}
           BOARD_PASSWORD: ${{ secrets.BOARD_PASSWORD }}
           ROSTER_JSON: ${{ secrets.ROSTER_JSON }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOOP_UNTIL: ${{ inputs.once && 'none' || '19:00' }}
+          MAX_MINUTES: "330"
+          INTERVAL_MINUTES: "10"
           DIAG_ONLY: ${{ inputs.diag && '1' || '' }}
       - uses: actions/cache/save@v4
         if: always() && hashFiles('cache/cache.bin') != ''
         with:
           path: cache
           key: board-cache-${{ github.run_id }}
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-      - id: deploy
-        uses: actions/deploy-pages@v4
