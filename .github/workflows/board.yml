@@ -1,8 +1,8 @@
 name: board
 on:
-  # schedule:   # paused while testing
-  #   - cron: "*/10 23 * * 0-4"
-  #   - cron: "*/10 0-9 * * 1-5"
+  schedule:
+    - cron: "*/10 23 * * 0-4"   # weekdays 08:00-08:50 KST
+    - cron: "*/10 0-9 * * 1-5"  # weekdays 09:00-18:50 KST
   workflow_dispatch:
     inputs:
       diag:
