@@ -110,6 +110,35 @@ async ([ids, timeoutMs]) => {
 """
 
 
+JS_DIAG = """
+async (id) => {
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:absolute;left:-4000px;top:0;width:900px;height:1200px;';
+  document.body.appendChild(f);
+  f.src = '/ea/edoc/eapproval/docCommonDraftView.do?multiViewYN=N&diKeyCode=' + id + '&mode=reading&diStatus=';
+  await new Promise(r => setTimeout(r, 15000));
+  const w = f.contentWindow, d = f.contentDocument, out = {};
+  try {
+    out.url = w.location.pathname;
+    out.ready = d.readyState;
+    out.wHwpCtrl = typeof w.wHwpCtrl;
+    out.HwpCtrl = typeof w.HwpCtrl;
+    out.isWebHwp = String(w.isWebHwp);
+    out.hasGetText = !!(w.wHwpCtrl && w.wHwpCtrl.GetTextFile);
+    out.inner = [...d.querySelectorAll('iframe')].map(x => (x.src || '').replace(/\\?.*$/, '').slice(-60));
+    const hw = [...d.querySelectorAll('iframe')].find(x => (x.src||'').includes('webhwpctrl'));
+    if (hw) { try { out.hwpReady = hw.contentDocument.readyState; out.hwpBodyLen = hw.contentDocument.body.innerHTML.length; } catch(e) { out.hwpErr = String(e).slice(0,120); } }
+    if (out.hasGetText) {
+      out.textLen = await new Promise(res => { const tm = setTimeout(() => res(-1), 8000);
+        try { w.wHwpCtrl.GetTextFile('TEXT', '', t => { clearTimeout(tm); res((t||'').length); }); } catch(e) { clearTimeout(tm); res('err:' + String(e).slice(0,100)); } });
+    }
+  } catch(e) { out.err = String(e).slice(0, 150); }
+  f.remove();
+  return out;
+}
+"""
+
+
 def is_login_page(page):
     u = page.url
     return "egovLoginUsr" in u or "/uat/uia/" in u
@@ -150,6 +179,13 @@ def collect(page, cache, staff_names, today):
     fails = cache.setdefault("fails", {})
     new_ids = [k for k in docs if k not in cache["docs"] and fails.get(k, 0) < 3]
     log(f"대상 문서 {len(docs)}건, 새로 읽을 문서 {len(new_ids)}건")
+    if new_ids:
+        try:
+            log("진단: " + json.dumps(page.evaluate(JS_DIAG, new_ids[0]), ensure_ascii=False))
+        except Exception as e:
+            log("진단 실패: " + str(e)[:200])
+        if os.environ.get("DIAG_ONLY"):
+            raise SystemExit("진단만 실행하고 종료")
     t0 = time.time()
     for i in range(0, len(new_ids), PARALLEL):
         chunk = new_ids[i:i + PARALLEL]
@@ -161,8 +197,9 @@ def collect(page, cache, staff_names, today):
             entries = parse_document(docs[k], txt, staff_names)
             cache["docs"][k] = [{**e, "sdate": e["sdate"].isoformat(), "edate": e["edate"].isoformat()}
                                 for e in entries]
-        if (i // PARALLEL) % 10 == 9:
-            log(f"  {min(i + PARALLEL, len(new_ids))}/{len(new_ids)} ({time.time() - t0:.0f}초)")
+        if (i // PARALLEL) % 10 == 9 or i == 0:
+            ok = sum(1 for k in new_ids[:i + PARALLEL] if k in cache["docs"])
+            log(f"  {min(i + PARALLEL, len(new_ids))}/{len(new_ids)} 읽음, 성공 {ok} ({time.time() - t0:.0f}초)")
     failed_now = sum(1 for k in new_ids if k not in cache["docs"])
     if failed_now:
         log(f"  본문을 못 읽은 문서 {failed_now}건 (다음 실행 때 다시 시도, 3번까지)")
@@ -215,11 +252,23 @@ def main():
     log(f"저장된 문서 {len(cache['docs'])}건")
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        ctx = browser.new_context(viewport={"width": 1100, "height": 800}, locale="ko-KR",
-                                  timezone_id="Asia/Seoul")
+        ctx = browser.new_context(
+            viewport={"width": 1100, "height": 800}, locale="ko-KR", timezone_id="Asia/Seoul",
+            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"))
+        ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
         page = ctx.new_page()
+        errs = []
+        page.on("pageerror", lambda e: errs.append(str(e)[:160]))
+        page.on("console", lambda m: m.type == "error" and errs.append(m.text[:160]))
         login(page, uid, pw)
-        entries = collect(page, cache, staff_names, today)
+        try:
+            entries = collect(page, cache, staff_names, today)
+        finally:
+            if errs:
+                log(f"브라우저 오류 {len(errs)}건 (처음 8건):")
+                for e in errs[:8]:
+                    log("   " + e)
         browser.close()
     save_cache(board_pw, cache)
     build_site(board_pw, today, depts, entries)
