@@ -164,3 +164,82 @@ def today_window(entry, today):
     if e <= s:
         e = "24:00"
     return s, e
+
+
+# ---------------------------------------------------------------- 제목에서 읽기 (보안문서 등 본문을 못 열 때)
+_TOK = re.compile(r"(20\d{2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{1,2})|(\d{1,2})\s*[./]\s*(\d{1,2})|(\d+)|([~,～])")
+
+
+def _title_dates(title, ref):
+    """'12/21~24,28' → [(12/21, 12/24), (12/28, 12/28)]  (ref: 등록일, 연도 추정용)"""
+    def mk(m, d, y=None):
+        y = y or ref.year
+        if y == ref.year and m - ref.month >= 6:   # 12월 문서에 1월 날짜 등 → 연도 보정
+            y -= 1
+        elif y == ref.year and ref.month - m >= 6:
+            y += 1
+        try:
+            return date(y, m, d)
+        except ValueError:
+            return None
+
+    toks = []
+    for y4, m1, d1, m2, d2, num, op in _TOK.findall(title):
+        if y4:
+            toks.append(("d", mk(int(m1), int(d1), int(y4))))
+        elif m2:
+            toks.append(("d", mk(int(m2), int(d2))))
+        elif num:
+            toks.append(("n", int(num)))
+        else:
+            toks.append(("op", "~" if op in "~～" else ","))
+    ranges, last, pending_range = [], None, False
+    for i, (t, v) in enumerate(toks):
+        if t == "op":
+            pending_range = (v == "~") and last is not None
+            if v == ",":
+                pending_range = False
+            continue
+        prev_op = toks[i - 1][1] if i > 0 and toks[i - 1][0] == "op" else None
+        if t == "n":                       # 맨 숫자는 '~' 또는 ',' 뒤에서만 날짜(일)로 인정
+            if prev_op is None or last is None or not (1 <= v <= 31):
+                continue
+            v = mk(last.month, v)
+        if v is None:
+            continue
+        if pending_range and ranges:
+            s, _ = ranges[-1]
+            ranges[-1] = (s, max(v, s))
+        else:
+            ranges.append((v, v))
+        last, pending_range = v, False
+    return ranges
+
+
+def parse_title(form_name, title, regdate, drafter="", staff_names=()):
+    """제목만으로 항목 만들기. 날짜가 없으면 []"""
+    if not title:
+        return []
+    ranges = _title_dates(title, regdate)
+    if not ranges:
+        return []
+    names = [n for n in staff_names if n and n in title] or ([drafter] if drafter else [])
+    if form_name.startswith("근태"):
+        kind = kind_from_leave(title)
+    elif "외부강의" in form_name:
+        kind = "외부활동"
+    elif "관내" in form_name:
+        kind = "관내출장"
+    elif "출장" in form_name:
+        kind = "해외출장" if ("해외" in form_name or "해외" in title or "국외" in title) else "출장"
+    else:
+        return []
+    partial = bool(re.search(r"시간|반차|오전|오후", title)) or kind in ("조퇴", "외출", "지참")
+    out = []
+    for nm in names:
+        for s, e in ranges:
+            ent = dict(name=nm, kind=kind, sdate=s, edate=e, stime=None, etime=None)
+            if partial:
+                ent["note"] = "시간 미상"
+            out.append(ent)
+    return out

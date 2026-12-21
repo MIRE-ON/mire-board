@@ -90,6 +90,7 @@ function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;","
 
 function label(e, state){
   const allday = e.start<="09:00" && e.end>="18:00";
+  if(state==="out" && e.note) return e.kind+" · "+e.note;
   if(state==="out")  return allday ? e.kind+" · 종일" : e.kind+" ~"+(e.end==="24:00"?"":e.end);
   if(state==="soon") return e.start+"~ "+e.kind;
   return e.kind+" 끝";

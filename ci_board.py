@@ -22,7 +22,9 @@ from zoneinfo import ZoneInfo
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from playwright.sync_api import sync_playwright
 
-from bizbox_parser import parse_document, today_window
+import subprocess
+
+from bizbox_parser import parse_document, parse_title, today_window
 
 KST = ZoneInfo("Asia/Seoul")
 BASE = os.environ.get("BIZBOX_URL", "http://gwa.mire.re.kr").rstrip("/")
@@ -163,51 +165,77 @@ def login(page, uid, pw):
 
 
 # ---------------------------------------------------------------- 수집
+class SessionLost(Exception):
+    pass
+
+
 def collect(page, cache, staff_names, today):
     page.goto(BASE + "/ea/neos/edoc/document/search/board/SearchBoardAllListView.do?menu_no=104070000",
               wait_until="domcontentloaded")
+    if is_login_page(page):
+        raise SessionLost()
     frm = (today - timedelta(days=LOOKBACK_DAYS)).isoformat()
     docs = {}
     for tiname in ("근태", "출장신청", "외부강의", "해외"):
         res = page.evaluate(JS_LIST, [frm, today.isoformat(), tiname])
         if not isinstance(res, dict) or res.get("error"):
-            raise SystemExit("문서 목록을 가져오지 못함 (로그인 세션 문제)")
+            raise SessionLost()
         for x in res.get("list", []):
             fn = x.get("FROMNAME", "")
             if fn in TARGET_FORMS or "해외출장" in fn:
-                docs[str(x["C_DIKEYCODE"])] = fn
+                try:
+                    reg = date.fromisoformat(x.get("REGDATE", "")[:10])
+                except ValueError:
+                    reg = today
+                docs[str(x["C_DIKEYCODE"])] = {
+                    "form": fn, "title": x.get("C_DITITLE", ""), "drafter": x.get("DRAFTUSERNAME", ""),
+                    "reg": reg, "secret": (x.get("C_DISECRETGRADE") or "000") != "000"}
     fails = cache.setdefault("fails", {})
-    new_ids = [k for k in docs if k not in cache["docs"] and fails.get(k, 0) < 3]
-    log(f"대상 문서 {len(docs)}건, 새로 읽을 문서 {len(new_ids)}건")
+    tdocs = cache.setdefault("tdocs", {})
+
+    def ser(entries):
+        return [{**e, "sdate": e["sdate"].isoformat(), "edate": e["edate"].isoformat()} for e in entries]
+
+    def from_title(k):
+        d = docs[k]
+        tdocs[k] = ser(parse_title(d["form"], d["title"], d["reg"], d["drafter"], staff_names))
+
+    # 보안문서: 본문을 열 수 없으니 제목으로
+    for k, d in docs.items():
+        if d["secret"] and k not in tdocs and k not in cache["docs"]:
+            from_title(k)
+    new_ids = [k for k in docs if not docs[k]["secret"] and k not in cache["docs"] and fails.get(k, 0) < 3]
+    if new_ids:
+        log(f"대상 문서 {len(docs)}건, 새로 읽을 문서 {len(new_ids)}건")
     if new_ids and os.environ.get("DIAG_ONLY"):
         try:
             log("진단: " + json.dumps(page.evaluate(JS_DIAG, new_ids[0]), ensure_ascii=False))
         except Exception as e:
             log("진단 실패: " + str(e)[:200])
-        if os.environ.get("DIAG_ONLY"):
-            raise SystemExit("진단만 실행하고 종료")
+        raise SystemExit("진단만 실행하고 종료")
     t0 = time.time()
     for i in range(0, len(new_ids), PARALLEL):
         chunk = new_ids[i:i + PARALLEL]
         for k, txt in page.evaluate(JS_DOCTEXT, [chunk, 25000]):
             k = str(k)
+            entries = parse_document(docs[k]["form"], txt, staff_names) if txt else []
             if not txt:
                 fails[k] = fails.get(k, 0) + 1
+                from_title(k)          # 본문을 못 읽으면 일단 제목으로
                 continue
-            entries = parse_document(docs[k], txt, staff_names)
-            cache["docs"][k] = [{**e, "sdate": e["sdate"].isoformat(), "edate": e["edate"].isoformat()}
-                                for e in entries]
-        if (i // PARALLEL) % 10 == 9 or i == 0:
+            if not entries:            # 본문은 읽었는데 이름/날짜를 못 찾으면 제목으로 보완
+                from_title(k)
+            cache["docs"][k] = ser(entries)
+        if (i // PARALLEL) % 10 == 9:
             ok = sum(1 for k in new_ids[:i + PARALLEL] if k in cache["docs"])
             log(f"  {min(i + PARALLEL, len(new_ids))}/{len(new_ids)} 읽음, 성공 {ok} ({time.time() - t0:.0f}초)")
-    failed_now = sum(1 for k in new_ids if k not in cache["docs"])
-    if failed_now:
-        log(f"  본문을 못 읽은 문서 {failed_now}건 (다음 실행 때 다시 시도, 3번까지)")
     cache["docs"] = {k: v for k, v in cache["docs"].items() if k in docs}
     cache["fails"] = {k: v for k, v in fails.items() if k in docs}
+    cache["tdocs"] = {k: v for k, v in tdocs.items() if k in docs}
 
     out, seen = [], set()
-    for entries in cache["docs"].values():
+    for k in docs:
+        entries = cache["docs"].get(k) or cache["tdocs"].get(k) or []
         for e in entries:
             ee = {**e, "sdate": date.fromisoformat(e["sdate"]), "edate": date.fromisoformat(e["edate"])}
             w = today_window(ee, today)
@@ -215,7 +243,10 @@ def collect(page, cache, staff_names, today):
                 key = (e["name"], e["kind"], w[0], w[1])
                 if key not in seen:
                     seen.add(key)
-                    out.append({"name": e["name"], "kind": e["kind"], "start": w[0], "end": w[1]})
+                    item = {"name": e["name"], "kind": e["kind"], "start": w[0], "end": w[1]}
+                    if e.get("note"):
+                        item["note"] = e["note"]
+                    out.append(item)
     out.sort(key=lambda x: (x["name"], x["start"]))
     return out
 
@@ -235,6 +266,33 @@ def build_site(board_pw, today, depts, entries):
     (SITE / ".nojekyll").write_text("", encoding="utf-8")
 
 
+def publish():
+    """site/ 를 gh-pages 브랜치에 강제로 올림 (기록이 쌓이지 않게 커밋 1개만 유지)"""
+    repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
+    if not repo or not token:
+        log("(로컬 실행: 게시 생략)")
+        return
+    url = f"https://x-access-token:{token}@github.com/{repo}.git"
+    cmds = [["git", "init", "-q", "-b", "gh-pages"],
+            ["git", "config", "user.name", "board-bot"],
+            ["git", "config", "user.email", "board-bot@users.noreply.github.com"],
+            ["git", "add", "-A"],
+            ["git", "commit", "-q", "-m", "update board"],
+            ["git", "push", "-q", "-f", url, "gh-pages"]]
+    shutil_rm(SITE / ".git")
+    for c in cmds:
+        r = subprocess.run(c, cwd=SITE, capture_output=True, text=True)
+        if r.returncode != 0:
+            log("게시 실패: " + " ".join(c[:2]) + " " + (r.stderr or "").replace(token, "***")[:200])
+            return
+    shutil_rm(SITE / ".git")
+
+
+def shutil_rm(p):
+    import shutil
+    shutil.rmtree(p, ignore_errors=True)
+
+
 def main():
     uid, pw = os.environ.get("BIZBOX_ID", ""), os.environ.get("BIZBOX_PW", "")
     board_pw = os.environ.get("BOARD_PASSWORD", "")
@@ -250,6 +308,12 @@ def main():
 
     cache = load_cache(board_pw)
     log(f"저장된 문서 {len(cache['docs'])}건")
+    loop_until = os.environ.get("LOOP_UNTIL", "")          # 예: "19:00" (한국시간), "none" = 한 번만
+    if loop_until == "none":
+        loop_until = ""
+    max_min = int(os.environ.get("MAX_MINUTES", "330"))
+    interval = int(os.environ.get("INTERVAL_MINUTES", "10")) * 60
+    started = time.time()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         ctx = browser.new_context(
@@ -258,21 +322,29 @@ def main():
                         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"))
         ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
         page = ctx.new_page()
-        errs = []
-        page.on("pageerror", lambda e: errs.append(str(e)[:160]))
-        page.on("console", lambda m: m.type == "error" and errs.append(m.text[:160]))
         login(page, uid, pw)
-        try:
-            entries = collect(page, cache, staff_names, today)
-        finally:
-            if errs:
-                log(f"브라우저 오류 {len(errs)}건 (처음 8건):")
-                for e in errs[:8]:
-                    log("   " + e)
+        while True:
+            t_iter = time.time()
+            today = datetime.now(KST).date()
+            try:
+                entries = collect(page, cache, staff_names, today)
+            except SessionLost:
+                log("로그인이 끊겨 다시 로그인합니다")
+                login(page, uid, pw)
+                entries = collect(page, cache, staff_names, today)
+            save_cache(board_pw, cache)
+            build_site(board_pw, today, depts, entries)
+            publish()
+            log(f"현황판 갱신 — 오늘 해당 {len(entries)}건")
+            if not loop_until:
+                break
+            now = datetime.now(KST)
+            hh, mm = map(int, loop_until.split(":"))
+            if (now.hour, now.minute) >= (hh, mm) or (time.time() - started) / 60 > max_min - 15:
+                log("반복 종료 시각이 되어 끝냅니다")
+                break
+            time.sleep(max(30, interval - (time.time() - t_iter)))
         browser.close()
-    save_cache(board_pw, cache)
-    build_site(board_pw, today, depts, entries)
-    log(f"현황판 생성 완료 — 오늘 해당 {len(entries)}건")
 
 
 if __name__ == "__main__":
