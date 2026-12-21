@@ -1,0 +1,51 @@
+name: board
+on:
+  schedule:
+    - cron: "*/10 23 * * 0-4"   # weekdays 08:00-08:50 KST
+    - cron: "*/10 0-9 * * 1-5"  # weekdays 09:00-18:50 KST
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: board
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install -q playwright cryptography
+          python -m playwright install --with-deps chromium > /dev/null
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: board-cache-${{ github.run_id }}
+          restore-keys: board-cache-
+      - name: Build board
+        run: python ci_board.py
+        env:
+          BIZBOX_ID: ${{ secrets.BIZBOX_ID }}
+          BIZBOX_PW: ${{ secrets.BIZBOX_PW }}
+          BOARD_PASSWORD: ${{ secrets.BOARD_PASSWORD }}
+          ROSTER_JSON: ${{ secrets.ROSTER_JSON }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('cache/cache.bin') != ''
+        with:
+          path: cache
+          key: board-cache-${{ github.run_id }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
