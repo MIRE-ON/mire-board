@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="300">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>오늘 연구원 현황</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#fff; --line:#e6e8ec; --ink:#1d2430; --sub:#6b7380; --faint:#a3a9b3;
+    --leave:#b45309; --leave-bg:#fef3e2;
+    --trip:#1d5fbf; --trip-bg:#e8f0fc;
+    --ext:#6d3fc0; --ext-bg:#f1ebfc;
+    --misc:#4b5563; --misc-bg:#eef0f3;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:"Malgun Gothic","맑은 고딕","Apple SD Gothic Neo",system-ui,sans-serif;font-size:14px}
+  .wrap{max-width:1080px;margin:0 auto;padding:22px 18px 40px}
+  header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  h1{font-size:21px;margin:0;letter-spacing:-.3px}
+  .meta{color:var(--sub);font-size:13px}
+  .banner{margin:14px 0 0;padding:10px 14px;border-radius:8px;background:#fff7e0;border:1px solid #f1d79a;color:#7a5a00;font-size:13px}
+  .summary{margin:16px 0 6px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .summary h2{font-size:14px;margin:0 0 10px;color:var(--sub);font-weight:600}
+  .summary h2 b{color:var(--ink);font-size:18px;margin-left:4px}
+  .row{display:flex;flex-wrap:wrap;gap:6px 8px}
+  .pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 10px 5px 12px;background:var(--misc-bg);font-size:13px}
+  .pill .n{font-weight:600}
+  .later{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+  .later .pill{background:transparent;border:1px dashed var(--line);color:var(--sub)}
+  .none{color:var(--faint);font-size:13px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin-top:14px}
+  .dept{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .dept h3{margin:0 0 8px;font-size:13px;color:var(--sub);font-weight:600;display:flex;justify-content:space-between}
+  .dept h3 span{color:var(--faint);font-weight:400}
+  .person{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid #f2f3f5}
+  .person:last-child{border-bottom:0}
+  .person .nm{font-weight:500}
+  .person .role{color:var(--faint);font-size:11.5px;margin-left:6px;font-weight:400;white-space:nowrap}
+  .person.out .nm{color:var(--faint);text-decoration:line-through;text-decoration-color:#d0d4da}
+  .tag{font-size:12px;border-radius:6px;padding:2px 7px;white-space:nowrap}
+  .tag.soon{background:transparent!important;border:1px dashed currentColor;opacity:.8}
+  .tag.done{background:transparent!important;color:var(--faint)!important}
+  .k-휴가,.k-조퇴,.k-외출,.k-지참{color:var(--leave);background:var(--leave-bg)}
+  .k-출장,.k-관내출장,.k-해외출장{color:var(--trip);background:var(--trip-bg)}
+  .k-외부활동{color:var(--ext);background:var(--ext-bg)}
+  #lock{position:fixed;inset:0;align-items:center;justify-content:center;background:var(--bg)}
+  .lockbox{background:#fff;border:1px solid var(--line);border-radius:14px;padding:26px 24px;width:320px;display:flex;flex-direction:column;gap:10px}
+  .locktitle{font-size:18px;font-weight:700}
+  .locksub{font-size:12.5px;color:var(--sub);line-height:1.5}
+  .lockbox input{font-size:15px;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+  .lockbox button{font-size:15px;padding:10px;border:0;border-radius:8px;background:#1d2430;color:#fff;cursor:pointer}
+  #lockmsg{font-size:12.5px;color:#b42318;min-height:16px}
+  footer{margin-top:18px;color:var(--faint);font-size:12px;line-height:1.6}
+</style>
+</head>
+<body>
+<div id="lock" style="display:none">
+  <form id="lockform" class="lockbox">
+    <div class="locktitle">연구원 현황판</div>
+    <div class="locksub">공용 비밀번호를 입력하세요. 이 브라우저에서는 다음부터 자동으로 열립니다.</div>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="비밀번호">
+    <button type="submit">열기</button>
+    <div id="lockmsg"></div>
+  </form>
+</div>
+<div class="wrap" style="visibility:hidden">
+  <header>
+    <h1 id="title">오늘 연구원 현황</h1>
+    <div class="meta" id="meta"></div>
+  </header>
+  <div id="banner"></div>
+  <section class="summary" id="summary"></section>
+  <section class="grid" id="grid"></section>
+  <footer>
+    최종 승인된 결재문서(근태신청서·출장신청서·외부강의 신고서) 기준입니다. 결재가 진행 중인 건은 아직 표시되지 않습니다.<br>
+    평일 오전 8시~오후 7시, 약 10분마다 갱신됩니다. 화면은 5분마다 새로 고쳐집니다.
+  </footer>
+</div>
+<script>
+let DATA = {"date":"","generated_at":"","depts":[],"entries":[]};
+const BLOB = /*__BLOB__*/null;
+
+const pad = n => String(n).padStart(2,"0");
+function nowHM(){const d=new Date();return pad(d.getHours())+":"+pad(d.getMinutes());}
+function todayISO(){const d=new Date();return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());}
+const WD = ["일","월","화","수","목","금","토"];
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+
+function label(e, state){
+  const allday = e.start<="09:00" && e.end>="18:00";
+  if(state==="out")  return allday ? e.kind+" · 종일" : e.kind+" ~"+(e.end==="24:00"?"":e.end);
+  if(state==="soon") return e.start+"~ "+e.kind;
+  return e.kind+" 끝";
+}
+function stateOf(e, hm){ if(hm>=e.start && hm<e.end) return "out"; if(hm<e.start) return "soon"; return "done"; }
+
+function render(){
+  const today = todayISO(), hm = nowHM();
+  const fresh = DATA.date === today;
+  const gen = DATA.generated_at ? new Date(DATA.generated_at.replace(" ","T")) : null;
+  const d = new Date();
+  document.getElementById("title").textContent =
+    `${d.getMonth()+1}월 ${d.getDate()}일 (${WD[d.getDay()]}) 연구원 현황`;
+  document.getElementById("meta").textContent =
+    gen ? `마지막 갱신 ${pad(gen.getMonth()+1)}/${pad(gen.getDate())} ${pad(gen.getHours())}:${pad(gen.getMinutes())}` : "";
+
+  const banner = document.getElementById("banner");
+  banner.innerHTML = "";
+  if(!fresh){
+    banner.innerHTML = `<div class="banner">오늘 현황이 아직 만들어지지 않았습니다. 평일 오전 8시부터 10분마다 자동으로 갱신됩니다.</div>`;
+  } else if(gen && (d - gen) > 45*60*1000 && d.getDay()>=1 && d.getDay()<=5 && d.getHours()>=8 && d.getHours()<19){
+    banner.innerHTML = `<div class="banner">${pad(gen.getHours())}:${pad(gen.getMinutes())} 이후 갱신되지 않았습니다. 그 뒤에 승인된 건은 반영되지 않았을 수 있어요.</div>`;
+  }
+
+  // 사람별 오늘 일정
+  const byName = {};
+  if(fresh) for(const e of DATA.entries){ (byName[e.name] ||= []).push(e); }
+  const status = name => {
+    const es = (byName[name]||[]).slice().sort((a,b)=>a.start.localeCompare(b.start));
+    const out = es.filter(e=>stateOf(e,hm)==="out");
+    const soon = es.filter(e=>stateOf(e,hm)==="soon");
+    const done = es.filter(e=>stateOf(e,hm)==="done");
+    return {out, soon, done};
+  };
+
+  // 요약
+  const norm = m => typeof m === "string" ? {name:m} : m;
+  const depts = DATA.depts.map(g=>({name:g.name, members:g.members.map(norm)}));
+  const known = new Set(depts.flatMap(g=>g.members.map(m=>m.name)));
+  const extra = Object.keys(byName).filter(n=>!known.has(n)).map(n=>({name:n}));
+  const groups = depts.concat(extra.length ? [{name:"기타", members:extra}] : []);
+  const outList=[], soonList=[];
+  for(const g of groups) for(const {name:n} of g.members){
+    const s=status(n);
+    if(s.out.length) outList.push([n,s.out[0]]);
+    else if(s.soon.length) soonList.push([n,s.soon[0]]);
+  }
+  const pill = (n,e,st)=>`<span class="pill"><span class="n">${esc(n)}</span><span class="tag k-${esc(e.kind)} ${st==="soon"?"soon":""}">${esc(label(e,st))}</span></span>`;
+  document.getElementById("summary").innerHTML =
+    `<h2>지금 자리에 없는 사람<b>${outList.length}명</b></h2>` +
+    (outList.length ? `<div class="row">${outList.map(([n,e])=>pill(n,e,"out")).join("")}</div>`
+                    : `<div class="none">${fresh?"모두 연구원에 있습니다.":"—"}</div>`) +
+    (soonList.length ? `<div class="later"><h2>오늘 이따가 나가는 사람</h2><div class="row">${soonList.map(([n,e])=>pill(n,e,"soon")).join("")}</div></div>` : "");
+
+  // 부서별 명단
+  document.getElementById("grid").innerHTML = groups.map(g=>{
+    const rows = g.members.map(m=>{
+      const n=m.name, s=status(n);
+      let tag="", cls="";
+      if(s.out.length){cls="out"; tag=`<span class="tag k-${esc(s.out[0].kind)}">${esc(label(s.out[0],"out"))}</span>`;}
+      else if(s.soon.length){tag=`<span class="tag soon k-${esc(s.soon[0].kind)}">${esc(label(s.soon[0],"soon"))}</span>`;}
+      else if(s.done.length){tag=`<span class="tag done">${esc(label(s.done[s.done.length-1],"done"))}</span>`;}
+      else if(m.note){tag=`<span class="tag done">${esc(m.note)}</span>`;}
+      const role = m.role ? `<span class="role">${esc(m.role)}</span>` : "";
+      return `<div class="person ${cls}"><span><span class="nm">${esc(n)}</span>${role}</span>${tag}</div>`;
+    }).join("");
+    const outN = g.members.filter(m=>status(m.name).out.length).length;
+    return `<div class="dept"><h3>${esc(g.name)}<span>${outN?`부재 ${outN} / `:""}${g.members.length}명</span></h3>${rows}</div>`;
+  }).join("");
+}
+// ---- 비밀번호 잠금 해제 ----
+const KEY_STORE = "mire_board_key";
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const toB64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+async function deriveKey(pw){
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({name:"PBKDF2", hash:"SHA-256", salt:b64(BLOB.salt), iterations:BLOB.iter}, base, 256);
+  return bits;
+}
+async function tryDecrypt(rawKey){
+  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["decrypt"]);
+  const pt = await crypto.subtle.decrypt({name:"AES-GCM", iv:b64(BLOB.iv)}, key, b64(BLOB.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+function showLock(msg){
+  document.getElementById("lock").style.display = "flex";
+  document.getElementById("lockmsg").textContent = msg || "";
+  document.getElementById("pw").focus();
+}
+function unlocked(data){
+  DATA = data;
+  document.getElementById("lock").style.display = "none";
+  document.querySelector(".wrap").style.visibility = "visible";
+  render();
+  setInterval(render, 60*1000);
+}
+async function start(){
+  if(!BLOB){ showLock("아직 현황판이 만들어지지 않았습니다."); return; }
+  let saved = null;
+  try { saved = localStorage.getItem(KEY_STORE); } catch(e) {}
+  if(saved){
+    try { unlocked(await tryDecrypt(b64(saved))); return; } catch(e) {}
+  }
+  showLock();
+}
+document.getElementById("lockform").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const pw = document.getElementById("pw").value;
+  document.getElementById("lockmsg").textContent = "확인 중...";
+  try {
+    const raw = await deriveKey(pw);
+    const data = await tryDecrypt(raw);
+    try { localStorage.setItem(KEY_STORE, toB64(raw)); } catch(e) {}
+    unlocked(data);
+  } catch(e) {
+    showLock("비밀번호가 맞지 않습니다.");
+  }
+});
+start();
+</script>
+</body>
+</html>

@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+"""비즈박스 결재문서 본문(텍스트)에서 '누가 / 무슨 사유로 / 언제' 만 뽑아내는 파서.
+연락처·사유 등 다른 내용은 저장하지 않는다."""
+import re
+from datetime import date
+
+DATE_RE = re.compile(r"(20\d{2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})")
+# 09:00 / 14시 00분 / 10시 분  ( '3시간' 은 제외 )
+TIME_RE = re.compile(r"(\d{1,2})\s*:\s*(\d{2})|(\d{1,2})\s*시(?!간)\s*(\d{1,2})?\s*분?")
+NAME_RE = re.compile(r"^[가-힣]{2,4}$")
+RANK_HINT = re.compile(r"(연구원|관리원|사무원|행정원|기술원|팀장|부장|본부장|센터장|실장|원장|주임|대리|과장|차장|사원|위원)\s*$")
+
+
+def _lines(text):
+    return [l.strip() for l in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+
+
+def _dates(s):
+    out = []
+    for y, m, d in DATE_RE.findall(s):
+        try:
+            out.append(date(int(y), int(m), int(d)))
+        except ValueError:
+            pass
+    return out
+
+
+def _times(s):
+    s = DATE_RE.sub(" ", s)  # 날짜 숫자가 시간으로 잡히지 않게
+    out = []
+    for h1, m1, h2, m2 in TIME_RE.findall(s):
+        h = int(h1 or h2)
+        m = int(m1 or m2 or 0)
+        if 0 <= h <= 24 and 0 <= m < 60:
+            out.append(f"{h:02d}:{m:02d}")
+    return out
+
+
+def _period(s):
+    ds, ts = _dates(s), _times(s)
+    if not ds:
+        return None
+    p = {"sdate": ds[0], "edate": max(ds[-1], ds[0]), "stime": None, "etime": None}  # 끝날짜 오타 보정
+    if len(ts) >= 2:
+        p["stime"], p["etime"] = ts[0], ts[-1]
+    elif len(ts) == 1:
+        p["stime"] = ts[0]
+    return p
+
+
+def _after_label(lines, label_re, stop_re=None, max_lines=6):
+    """label 줄 다음부터 내용(stop 전까지)을 합쳐 반환"""
+    for i, l in enumerate(lines):
+        if label_re.match(l):
+            buf = []
+            for x in lines[i + 1:i + 1 + max_lines]:
+                if stop_re and stop_re.search(x):
+                    break
+                if x:
+                    buf.append(x)
+            return buf
+    return []
+
+
+def kind_from_leave(k):
+    if re.search(r"연가|병가|휴가|공가", k):
+        return "휴가"
+    for w in ("조퇴", "외출", "지참"):
+        if w in k:
+            return w
+    return "휴가"  # 연가·병가·특별휴가·공가 등은 모두 '휴가'로 표시
+
+
+def parse_leave(text):
+    """근태신청서 (연가/병가/특별휴가/조퇴 ...)"""
+    L = _lines(text)
+    name = _after_label(L, re.compile(r"^성\s*명$"), max_lines=2)
+    kind = _after_label(L, re.compile(r"^연\s*가\s*구\s*분$"), max_lines=2)
+    when = _after_label(L, re.compile(r"^일\s*시$"), re.compile(r"업무\s*인계|사\s*유"), max_lines=40)
+    if not name:
+        return []
+    nm = name[0].split()[0]
+    k = kind[0] if kind else (next((l for l in L if l), ""))
+    kd = kind_from_leave(k)
+    # 한 줄에 '시작 ~ 끝'이 하나씩 (여러 줄 = 여러 날짜)
+    periods = [p for p in (_period(l) for l in when if len(_dates(l)) >= 1) if p]
+    if len(periods) <= 1:
+        p = _period(" ".join(when))
+        periods = [p] if p else []
+    return [dict(name=nm, kind=kd, **p) for p in periods]
+
+
+def parse_external(text):
+    """외부강의·회의 등 신고서"""
+    L = _lines(text)
+    name = _after_label(L, re.compile(r"^성\s*명$"), max_lines=2)
+    when = _after_label(L, re.compile(r"^일\s*시$"), re.compile(r"일괄|신고|사례금"), max_lines=4)
+    if not name:
+        return []
+    p = _period(" ".join(when))
+    if not p:
+        return []
+    return [dict(name=name[0].split()[0], kind="외부활동", **p)]
+
+
+def parse_trip(text, kind, staff_names=()):
+    """출장신청서 / 출장신청서(관내) : 한 문서에 여러 명이 표로 들어감"""
+    L = _lines(text)
+    try:
+        start = next(i for i, l in enumerate(L) if re.match(r"^서명\s*또는\s*날인", l))
+    except StopIteration:
+        start = 0
+    end = len(L)
+    for i in range(start, len(L)):
+        if re.search(r"이\s*하\s*(빈\s*칸|여\s*백)|이동사항|지급계정|^여\s*비$", L[i]) or (L[i] == "이" and i + 1 < len(L) and L[i + 1] == "하"):
+            end = i
+            break
+    body = L[start + 1:end]
+    staff = set(staff_names)
+
+    # 행 시작 = 직급 줄 다음의 이름 줄
+    starts = []
+    for i, l in enumerate(body):
+        if not NAME_RE.match(l):
+            continue
+        prev = next((body[j] for j in range(i - 1, -1, -1) if body[j]), "")
+        if l in staff or RANK_HINT.search(prev.replace(" ", "")):
+            if starts and i - starts[-1] < 2:
+                continue
+            starts.append(i)
+    out = []
+    for n, i in enumerate(starts):
+        j = starts[n + 1] - 1 if n + 1 < len(starts) else len(body)  # 다음 행의 직급 줄 전까지
+        p = _period(" ".join(body[i + 1:j]))
+        if p:
+            out.append(dict(name=body[i], kind=kind, **p))
+    return out
+
+
+def parse_document(form_name, text, staff_names=()):
+    if not text:
+        return []
+    if form_name.startswith("근태"):
+        return parse_leave(text)
+    if "외부강의" in form_name:
+        return parse_external(text)
+    if "출장신청" in form_name:
+        if "관내" in form_name:
+            kind = "관내출장"
+        elif "해외" in form_name or "해외" in text[:300] or "국외" in text[:300]:
+            kind = "해외출장"
+        else:
+            kind = "출장"
+        return parse_trip(text, kind, staff_names)
+    return []
+
+
+def today_window(entry, today):
+    """해당 건이 오늘에 걸쳐 있으면 (시작 'HH:MM', 끝 'HH:MM') 반환, 아니면 None"""
+    if not (entry["sdate"] <= today <= entry["edate"]):
+        return None
+    s = entry["stime"] if (entry["sdate"] == today and entry["stime"]) else "00:00"
+    e = entry["etime"] if (entry["edate"] == today and entry["etime"]) else "24:00"
+    if e <= s:
+        e = "24:00"
+    return s, e
