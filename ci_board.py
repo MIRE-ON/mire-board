@@ -179,7 +179,7 @@ def collect(page, cache, staff_names, today):
     fails = cache.setdefault("fails", {})
     new_ids = [k for k in docs if k not in cache["docs"] and fails.get(k, 0) < 3]
     log(f"대상 문서 {len(docs)}건, 새로 읽을 문서 {len(new_ids)}건")
-    if new_ids:
+    if new_ids and os.environ.get("DIAG_ONLY"):
         try:
             log("진단: " + json.dumps(page.evaluate(JS_DIAG, new_ids[0]), ensure_ascii=False))
         except Exception as e:
