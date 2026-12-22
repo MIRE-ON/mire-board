@@ -141,12 +141,32 @@ async (id) => {
 """
 
 
+JS_DOC_SESSION = """
+async (id) => {
+  const r = await fetch('/ea/edoc/eapproval/docCommonDraftView.do?multiViewYN=N&diKeyCode=' + id + '&mode=reading&diStatus=');
+  const t = await r.text();
+  return !t.includes('로그아웃된 상태');
+}
+"""
+
+
+class DocSessionLost(Exception):
+    pass
+
+
+def check_doc_session(page, any_id):
+    if not page.evaluate(JS_DOC_SESSION, any_id):
+        raise DocSessionLost()
+
+
 def is_login_page(page):
     u = page.url
     return "egovLoginUsr" in u or "/uat/uia/" in u
 
 
-def login(page, uid, pw):
+def login(page, uid, pw, force=False):
+    if force:
+        page.context.clear_cookies()   # 남은 세션을 지우고 처음부터 로그인
     page.goto(BASE + "/gw/userMain.do", wait_until="domcontentloaded")
     page.wait_for_timeout(2000)
     if not is_login_page(page):
@@ -213,6 +233,8 @@ def collect(page, cache, staff_names, today):
         except Exception as e:
             log("진단 실패: " + str(e)[:200])
         raise SystemExit("진단만 실행하고 종료")
+    if new_ids:
+        check_doc_session(page, new_ids[0])
     t0 = time.time()
     for i in range(0, len(new_ids), PARALLEL):
         chunk = new_ids[i:i + PARALLEL]
@@ -265,6 +287,7 @@ def collect_flex(page, cache, today):
     ffails = cache.setdefault("flex_fails", {})
     new_ids = [k for k in ids if k not in flex and ffails.get(k, 0) < 3]
     if new_ids:
+        check_doc_session(page, new_ids[0])
         log(f"유연근무 문서 {len(new_ids)}건 확인")
     for i in range(0, len(new_ids), PARALLEL):
         for k, txt in page.evaluate(JS_DOCTEXT, [new_ids[i:i + PARALLEL], 25000]):
@@ -359,6 +382,8 @@ def main():
     today = datetime.now(KST).date()
 
     cache = load_cache(board_pw)
+    if not cache.get("v_fix_session"):   # 세션 문제로 쌓인 실패 기록 초기화 (1회)
+        cache["fails"], cache["flex_fails"], cache["v_fix_session"] = {}, {}, 1
     log(f"저장된 문서 {len(cache['docs'])}건")
     loop_until = os.environ.get("LOOP_UNTIL", "")          # 예: "19:00" (한국시간), "none" = 한 번만
     if loop_until == "none":
@@ -380,14 +405,14 @@ def main():
             today = datetime.now(KST).date()
             try:
                 entries = collect(page, cache, staff_names, today)
-            except SessionLost:
-                log("로그인이 끊겨 다시 로그인합니다")
-                login(page, uid, pw)
+            except (SessionLost, DocSessionLost) as e:
+                log("로그인이 끊겨 다시 로그인합니다" + (" (문서 본문)" if isinstance(e, DocSessionLost) else ""))
+                login(page, uid, pw, force=True)
                 entries = collect(page, cache, staff_names, today)
             try:
                 flex = collect_flex(page, cache, today)
-            except SessionLost:
-                login(page, uid, pw)
+            except (SessionLost, DocSessionLost):
+                login(page, uid, pw, force=True)
                 flex = collect_flex(page, cache, today)
             except Exception as e:
                 log("유연근무 확인 중 오류: " + type(e).__name__)
